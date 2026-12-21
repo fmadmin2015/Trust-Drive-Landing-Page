@@ -1,17 +1,54 @@
 name: Deploy to Cloudways
-# Written by fmadmin2015/site-deploy "Set up a site". Every push to main deploys.
+# Standalone copy of fmadmin2015/site-deploy/.github/workflows/deploy.yml, because public repos can't call
+# a private repo's workflow. Re-run "Set up a site" there to refresh it.
 on:
   push:
     branches: [main]
   workflow_dispatch:
+
+permissions:
+  contents: read
+
 jobs:
   deploy:
-    uses: fmadmin2015/site-deploy/.github/workflows/deploy.yml@main
-    with:
-      server_id: "1652438"
-      app_id: "6622324"
-      deploy_path: ""
-      branch: "main"
-      site_url: "https://phpstack-1652438-6622324.cloudwaysapps.com"
-      site_dir: ""
-    secrets: inherit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: deploy-${{ github.repository }}
+      cancel-in-progress: false
+    env:
+      API: https://api.cloudways.com/api/v1
+      TOKEN: ${{ secrets.CLOUDWAYS_API_TOKEN }}
+    steps:
+      - name: Pull on Cloudways
+        run: |
+          set -euo pipefail
+          cw() { local m=$1 p=$2; shift 2
+            curl -sS -X "$m" "$API$p" -H "Accept: application/json" -H "Authorization: Bearer $TOKEN" "$@"; }
+          resp=$(cw POST /git/pull -d server_id=1652438 -d app_id=6622324 \
+                   -d branch_name=main -d deploy_path=)
+          op=$(echo "$resp" | jq -r '.operation_id // empty')
+          [ -n "$op" ] || { echo "::error::git/pull did not start: $resp"; exit 1; }
+          for i in $(seq 1 60); do
+            o=$(cw GET /operation/$op | jq -c '.operation | {is_completed, status, message}')
+            echo "$i $o"
+            [ "$(echo "$o" | jq -r .is_completed)" = "1" ] && break
+            sleep 10
+          done
+          [ "$(echo "$o" | jq -r .is_completed)" = "1" ] || { echo "::error::git pull did not finish in 10 minutes"; exit 1; }
+          cw POST /service/varnish -d server_id=1652438 -d action=purge | jq -c .
+
+      - name: Check the live site
+        run: |
+          sleep 5
+          url="https://phpstack-1652438-6622324.cloudwaysapps.com/?deploy=$GITHUB_SHA"
+          code=$(curl -s -o live.html -w '%{http_code}' "$url")
+          echo "$code https://phpstack-1652438-6622324.cloudwaysapps.com/"
+          if [ "$code" = "401" ] || [ "$code" = "403" ]; then
+            echo "::warning::https://phpstack-1652438-6622324.cloudwaysapps.com/ is protected ($code); the pull succeeded but the page wasn't checked"; exit 0; fi
+          [ "$code" = "200" ] || { echo "::error::https://phpstack-1652438-6622324.cloudwaysapps.com/ returned $code"; exit 1; }
+          dir=""; f="${dir:+$dir/}index.html"
+          repo_html=$(curl -s -H "Authorization: Bearer ${{ github.token }}" -H "Accept: application/vnd.github.raw" \
+            "https://api.github.com/repos/${{ github.repository }}/contents/$f?ref=$GITHUB_SHA")
+          if [ "$repo_html" = "$(cat live.html)" ]; then echo "home page matches $GITHUB_SHA"
+          else echo "::warning::live home page differs from $f at $GITHUB_SHA (cache, or a generated page?)"; fi
