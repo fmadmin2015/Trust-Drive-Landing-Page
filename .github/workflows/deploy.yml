@@ -1,0 +1,17 @@
+name: Deploy to Cloudways
+# Written by fmadmin2015/site-deploy "Set up a site". Every push to main deploys.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+jobs:
+  deploy:
+    uses: fmadmin2015/site-deploy/.github/workflows/deploy.yml@main
+    with:
+      server_id: "1652438"
+      app_id: "6622324"
+      deploy_path: ""
+      branch: "main"
+      site_url: "https://phpstack-1652438-6622324.cloudwaysapps.com"
+      site_dir: ""
+    secrets: inherit
